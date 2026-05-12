@@ -42,8 +42,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Uint8Array[] = [];
-  for await (const chunk of req) {
-    chunks.push(chunk);
+  try {
+    for await (const chunk of req) {
+      chunks.push(chunk);
+    }
+    return Buffer.concat(chunks).toString("utf-8");
+  } catch (error) {
+    console.error("error", error);
+    throw new HttpError(500, "failed to read body");
   }
-  return Buffer.concat(chunks).toString("utf-8");
 }
