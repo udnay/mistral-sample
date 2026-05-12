@@ -2,6 +2,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
 
+export class HttpError extends Error {
+  public readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 export function createApp(): { handler: Handler } {
   const handler: Handler = async (req, res) => {
     if (req.method === "GET" && req.url === "/health") {
@@ -29,4 +37,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   createServer(handler).listen(port, () => {
     console.log(`listening on http://localhost:${port}`);
   });
+}
+
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of req) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf-8");
 }
