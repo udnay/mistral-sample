@@ -1,4 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { transcribe, transcribeStream } from "./transcribe.js";
+import { extractTextDelta } from "./transcribe.js";
+import { finished } from "stream/promises";
 
 export type Handler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
 
@@ -22,6 +25,89 @@ export function createApp(): { handler: Handler } {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ message: "hello, world" }));
       return;
+    }
+    console.log("req.url", req.url);
+    if (req.method === "POST" && req.url && req.url === ("/transcribe")) {
+      const rawBody = await readBody(req);
+      const body = JSON.parse(rawBody);
+      const audioUrl = body.audio_url;
+      if (!audioUrl) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "audioUrl is required" }));
+        return;
+      }
+      console.log("audioUrl", audioUrl);
+      try {
+        const transcription = await transcribe(audioUrl);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ transcription }));
+        return;
+      } catch (error) {
+        console.error("error", error);
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "failed to transcribe" }));
+        return;
+      }
+    }
+
+    if (req.method === "POST" && req.url && req.url.startsWith("/transcribe-stream")) {
+      const rawBody = await readBody(req);
+      const body = JSON.parse(rawBody);
+      const audioUrl = body.audio_url;
+      if (!audioUrl) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "audioUrl is required" }));
+        return;
+      }
+      console.log("audioUrl", audioUrl);
+      try {
+        const transcriptionReader = await transcribeStream(audioUrl);
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream",
+          "Cache-Control": "no-cache, no-transform",
+          "Connection": "keep-alive",
+          "X-Accel-Buffering": "no", // disables proxy buffering (nginx, etc.)
+        });
+        res.flushHeaders();
+        let streamChunk = "";
+        while (true) {
+          const { done, value } = await transcriptionReader.read();
+          if (done) break;
+          if (value.startsWith("event: ")) {
+            if (streamChunk.length > 0) {
+              const textDelta = JSON.parse(streamChunk);
+              res.write(`data: ${textDelta.text ?? ""}\n\n`);
+              streamChunk = "";
+            }
+            const event = value.slice(6).trim();
+            if (event === "transcription.done") {
+              break;
+            }
+            console.log("event: ", value);
+            continue;
+          }
+
+          if (value.startsWith("data: ")) {
+            console.log("trimmed data: ", value.slice(6).trim());
+            streamChunk += value.slice(6).trim();
+            continue;
+          }
+          streamChunk += value;
+          console.log("value", value);
+          continue;
+        }
+        res.write("data: [DONE]\n\n");
+
+        res.end();
+
+        await finished(res);
+        return;
+      } catch (error) {
+        console.error("error", error);
+        res.writeHead(500, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "failed to transcribe" }));
+        return;
+      }
     }
 
     res.writeHead(404, { "Content-Type": "application/json" });
